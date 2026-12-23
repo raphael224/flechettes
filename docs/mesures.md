@@ -5,15 +5,19 @@ de photos publiques (jeu de données dartscribe). Le modèle a été entraîné 
 probablement optimistes.
 
 ## App complète, fausse caméra montrant de vraies photos
-40 volées (120 fléchettes) prises à l'iPhone, tirées au hasard, application réelle dans Chromium :
+40 volées prises à l'iPhone, tirées au hasard, application réelle dans Chromium, avec une caméra simulée qui tremble
+de 1 à 2 pixels, du grain et une lumière qui varie. 118 fléchettes mesurées (une volée interrompue par une fausse
+alerte « la cible a bougé », corrigée depuis) :
 
-| Résultat | Fléchettes |
+| Résultat, sans rien toucher | Fléchettes |
 |---|---|
-| Comptées seules | 107, dont 104 justes et 3 fausses |
-| Confirmation demandée | 10, dont 8 avec la bonne proposition |
-| Pointe non vue, signalée | 3 |
+| Score juste | 113 (96 %) |
+| Score faux | 2 |
+| Pointe non vue | 3 |
 
-Soit 87 % de fléchettes comptées juste sans aucune aide. Retrait des fléchettes reconnu : 40 fois sur 40.
+Dans 13 cas l'app a signalé un doute et compté le plus probable : 12 fois juste.
+
+Sensibilité (60 volées) : cible immobile qui tremble ≤ 0,02 % de pixels changés ; une fléchette ≥ 0,03 %, 0,4 % en général.
 
 ## Réglage des seuils (hors app, 669 fléchettes, 223 volées)
 Confiance ≥ 0,3, fil à ≥ 1 mm, pas de pointe rivale (> 60 %), changement à moins de 20 mm :

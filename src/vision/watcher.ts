@@ -12,7 +12,7 @@ export type WatchEvent =
   | { type: 'error'; text: string };
 
 const TICK = 150;
-const MOVED_MM = 3;
+const MOVED_MM = 4;
 const SHIFTED = 2; // décalage durable, en pixels de la zone (1,1 mm chacun), qui mérite une vérification
 
 /** Surveille la cible en direct et signale ce qui s'y passe. Suppose une cible vide au démarrage. */
@@ -43,9 +43,14 @@ export function watch(c: Calibration, emit: (e: WatchEvent) => void) {
     });
   }
 
+  /** Alerte seulement si deux mesures de suite donnent la même nouvelle position : une main peut fausser une mesure. */
   async function hasMoved(): Promise<boolean> {
-    const calibration = await findBoard([grow(zone, 1.1), grow(zone, 1.6)]);
-    if (stopped || !calibration || drift(c, calibration) <= MOVED_MM) return false;
+    const measure = () => findBoard([grow(zone, 1.1), grow(zone, 1.6)]);
+    const one = await measure();
+    if (stopped || !one || drift(c, one) <= MOVED_MM) return false;
+    await new Promise((r) => setTimeout(r, 700));
+    const two = await measure();
+    if (stopped || !two || drift(c, two) <= MOVED_MM || drift(one, two) > MOVED_MM / 2) return false;
     paused = true;
     emit({ type: 'moved' });
     return true;
