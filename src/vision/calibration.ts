@@ -3,6 +3,9 @@ import { type Mat3, type P, apply, homography, invert, leastSquares, mul } from 
 
 /** h : image (carré central de la vidéo, coordonnées 0..1, y vers le bas) → cible en mm. */
 export interface Calibration { h: Mat3; radii: Radii; auto: boolean }
+/** Carré de l'image, dans les mêmes coordonnées ; il peut dépasser 0..1. */
+export interface Zone { x: number; y: number; size: number }
+export const grow = (z: Zone, k: number): Zone => ({ x: z.x - (z.size * (k - 1)) / 2, y: z.y - (z.size * (k - 1)) / 2, size: z.size * k });
 /** Point trouvé par le modèle. kind : 0 bull, 1 et 2 fils du double, 3 et 4 fils du triple. */
 export interface Crossing { x: number; y: number; kind: number; score: number }
 
@@ -135,7 +138,7 @@ export function drift(a: Calibration, b: Calibration): number {
 }
 
 /** Carré de l'image à analyser autour de la cible : centre et côté, coordonnées 0..1. */
-export function boardSquare(c: Calibration): { x: number; y: number; size: number } {
+export function boardSquare(c: Calibration): Zone {
   const inv = invert(c.h);
   const pts = Array.from({ length: 36 }, (_, i) => apply(inv, polar(170, i * 10)));
   const xs = pts.map((p) => p[0]);
@@ -152,4 +155,19 @@ export function parseCalibration(json: string | null): Calibration | null {
       && Object.keys(RADII).every((k) => Number.isFinite(c.radii[k as keyof Radii]));
     return ok ? c : null;
   } catch { return null; }
+}
+
+/** Calibration trouvée dans une zone → calibration dans le repère de l'image. */
+export const fromZone = (c: Calibration, z: Zone): Calibration => (
+  { ...c, h: mul(c.h, [1 / z.size, 0, -z.x / z.size, 0, 1 / z.size, -z.y / z.size, 0, 0, 1]) });
+
+/** Aplatissement de la cible à l'image : 1 vue de face, 0,5 vue à 60° environ. */
+export function flatness(c: Calibration): number {
+  const inv = invert(c.h);
+  const widths = Array.from({ length: 36 }, (_, i) => {
+    const a = apply(inv, polar(170, i * 5));
+    const b = apply(inv, polar(170, i * 5 + 180));
+    return Math.hypot(a[0] - b[0], a[1] - b[1]);
+  });
+  return Math.min(...widths) / Math.max(...widths);
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RADII, dartAt, label, wireDistance } from '../src/board';
 import {
-  type Crossing, boardSquare, defaultCalibration, drift, fitBoard, fromHandles, handlePoints, parseCalibration, polar, rotate,
+  type Crossing, boardSquare, defaultCalibration, drift, fitBoard, flatness, fromHandles, fromZone, handlePoints, parseCalibration, polar, rotate,
 } from '../src/vision/calibration';
 import { type Mat3, apply, homography, invert, mul } from '../src/vision/geometry';
 import { SIDE, changedNear, compare, toGray } from '../src/vision/motion';
@@ -53,6 +53,18 @@ describe('calibration', () => {
     const c = { ...defaultCalibration(), h: rotate(defaultCalibration().h, 1) };
     const top = apply(c.h, [0.5, 0.25]);
     expect(label(dartAt(...top))).toBe('5'); // le 20 est passé un cran à droite
+  });
+  it('retrouve la même grille à partir d’une zone zoomée et décentrée', () => {
+    const m = view(0.0015, 3);
+    const z = { x: 0.1, y: -0.05, size: 0.6 };
+    const all = crossings(m);
+    const zoomed = all.map((p) => ({ ...p, x: (p.x - z.x) / z.size, y: (p.y - z.y) / z.size }));
+    expect(drift(fitBoard(all)!, fromZone(fitBoard(zoomed)!, z))).toBeLessThan(0.01);
+  });
+  it('mesure l’angle de prise de vue', () => {
+    expect(flatness(defaultCalibration())).toBeCloseTo(1, 5);
+    const side = { ...defaultCalibration(), h: mul([2, 0, 0, 0, 1, 0, 0, 0, 1], defaultCalibration().h) };
+    expect(flatness(side)).toBeCloseTo(0.5, 2);
   });
   it('se règle avec les 4 repères et se relit après sauvegarde', () => {
     const c = { ...defaultCalibration(), h: invert(view(0.001, 5)) };

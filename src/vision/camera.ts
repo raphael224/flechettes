@@ -1,5 +1,5 @@
 import { type Image, type RawTip, type Request, type Response } from './worker';
-import type { Calibration } from './calibration';
+import { type Calibration, type Zone, boardSquare, drift, fromZone, grow } from './calibration';
 
 /** Caméra arrière. Un seul élément vidéo pour toute l'app : iOS supporte mal d'en recréer. */
 export const video = document.createElement('video');
@@ -21,7 +21,7 @@ export function cameraError(e: unknown): string {
 export async function openCamera(deviceId?: string, lost?: () => void): Promise<void> {
   closeCamera();
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('caméra indisponible dans ce navigateur');
-  const size = { width: { ideal: 1920 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } };
+  const size = { width: { ideal: 2560 }, height: { ideal: 1920 }, frameRate: { ideal: 30 } };
   stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
     video: deviceId ? { ...size, deviceId: { exact: deviceId } } : { ...size, facingMode: { ideal: 'environment' } },
@@ -48,10 +48,17 @@ export async function backCameras(): Promise<MediaDeviceInfo[]> {
   return all.filter((d) => !/front|avant|facetime/i.test(d.label));
 }
 
+export const FULL: Zone = { x: 0, y: 0, size: 1 };
+/** Largeur en pixels du carré central de la vidéo. */
+export const squareSide = () => Math.min(video.videoWidth, video.videoHeight) || 1;
+/** Ce qui dépasse du carré central de chaque côté, en fraction du carré. */
+export const margins = () => (video.videoWidth
+  ? { x: (video.videoWidth / squareSide() - 1) / 2, y: (video.videoHeight / squareSide() - 1) / 2 } : { x: 0, y: 0 });
+
 const canvases = new Map<number, CanvasRenderingContext2D>();
 
 /** Copie une zone du carré central de la vidéo (coordonnées 0..1), redimensionnée. Hors image : gris. */
-export function grab(side: number, zone = { x: 0, y: 0, size: 1 }): Image {
+export function grab(side: number, zone: Zone = FULL): Image {
   let ctx = canvases.get(side);
   if (!ctx) {
     const c = document.createElement('canvas');
@@ -96,11 +103,26 @@ function ask(type: Request['type'], image: Image): Promise<Response> {
   });
 }
 
-export async function findBoard(): Promise<{ calibration: Calibration | null; ms: number; engine: string }> {
-  const r = await ask('calibrate', grab(960));
-  return { calibration: r.calibration ?? null, ms: r.ms, engine: r.engine };
+async function searchIn(zone: Zone): Promise<Calibration | null> {
+  const { calibration } = await ask('calibrate', grab(960, zone));
+  return calibration ? fromZone(calibration, zone) : null;
 }
-export async function findTips(zone: { x: number; y: number; size: number }): Promise<{ tips: RawTip[]; ms: number; engine: string }> {
+
+/**
+ * Cherche la cible dans ces zones, dans l'ordre, puis une seconde fois en se rapprochant d'elle.
+ * Les deux résultats doivent concorder : sinon le téléphone bouge encore, et la grille serait fausse.
+ */
+export async function findBoard(zones: Zone[]): Promise<Calibration | null> {
+  for (const zone of zones) {
+    const rough = await searchIn(zone);
+    if (!rough) continue;
+    const close = grow(boardSquare(rough), 1.1);
+    const precise = await searchIn(close);
+    if (precise && drift(rough, precise) < 8) return precise;
+  }
+  return null;
+}
+export async function findTips(zone: Zone): Promise<{ tips: RawTip[]; ms: number; engine: string }> {
   const r = await ask('detect', grab(1280, zone));
   return { tips: r.tips ?? [], ms: r.ms, engine: r.engine };
 }

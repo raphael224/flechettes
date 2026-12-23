@@ -69,14 +69,14 @@ th:first-child, td:first-child { text-align: left; } .winner td { color: var(--a
 .many .players b { font-size: 20px; }
 @media (orientation: landscape) { .many .score { font-size: min(18vw, 32dvh); } }
 
-.camera { position: relative; aspect-ratio: 1; width: 100%; overflow: hidden; border-radius: 14px; background: #000; touch-action: none; }
-.camera video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.camera { position: relative; aspect-ratio: 1; width: 100%; overflow: hidden; border-radius: 14px; background: #000; user-select: none; -webkit-user-select: none; }
+.camera video { position: absolute; max-width: none; object-fit: fill; }
 .camera svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.wires polyline { fill: none; stroke: #00e5ff; stroke-width: 2.5; }
-.camera text { fill: #fff; stroke: #000; stroke-width: 7; paint-order: stroke; font-size: 34px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
-.camera text.top { fill: var(--accent); font-size: 62px; }
-.handle { fill: rgb(255 200 61 / .25); stroke: var(--accent); stroke-width: 5; cursor: grab; }
-.tip circle { fill: none; stroke: var(--good); stroke-width: 7; } .tip.unsure circle { stroke: var(--accent); }
+.wires polyline { fill: none; stroke: #00e5ff; stroke-width: calc(2.5px * var(--k)); }
+.camera text { fill: #fff; stroke: #000; stroke-width: calc(7px * var(--k)); paint-order: stroke; font-size: calc(34px * var(--k)); font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.camera text.top { fill: var(--accent); font-size: calc(62px * var(--k)); }
+.handle { fill: rgb(255 200 61 / .15); stroke: var(--accent); stroke-width: calc(4px * var(--k)); cursor: grab; } .handle.held { fill: none; } .handle path { pointer-events: none; }
+.tip circle { fill: none; stroke: var(--good); stroke-width: calc(7px * var(--k)); } .tip.unsure circle { stroke: var(--accent); }
 .loupe { position: absolute; top: 8px; left: 8px; width: 120px; height: 120px; border: 3px solid var(--accent); border-radius: 50%; overflow: hidden; pointer-events: none; }
 .loupe.right { left: auto; right: 8px; }
 .loupe canvas { width: 100%; height: 100%; }
@@ -96,3 +96,6 @@ th:first-child, td:first-child { text-align: left; } .winner td { color: var(--a
 @media (orientation: landscape) { .calibrate { max-width: 60dvh; } }
 
 .ask > :first-child { margin-top: auto; } .ask > :last-child { margin-bottom: auto; }
+
+.zoom { display: grid; grid-template-columns: 56px 1fr 56px; gap: 10px; align-items: center; } .zoom button { font-size: 26px; } .zoom input { width: 100%; accent-color: var(--accent); }
+.stick { position: sticky; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 2; box-shadow: 0 0 0 8px var(--bg, #0b0d10); }

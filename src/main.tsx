@@ -6,7 +6,7 @@ import { Calibrate, CameraView } from './Camera';
 import { Dartboard } from './Dartboard';
 import { keepAwake, speak, store } from './device';
 import { type Config, type Game, addDart, correctDart, newGame, nextPlayer, parseGame, undo, view } from './game';
-import { type Calibration } from './vision/calibration';
+import { type Calibration, boardSquare } from './vision/calibration';
 import { closeCamera } from './vision/camera';
 import { type Detection } from './vision/tracker';
 import { type WatchEvent, type Watcher, watch } from './vision/watcher';
@@ -307,7 +307,7 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
           </div>
         ) : manual ? <Dartboard onPick={pick} /> : (
           <>
-            <CameraView calibration={calibration} tips={seen} />
+            <CameraView calibration={calibration} zone={boardSquare(calibration)} tips={seen} />
             <p class="live">{notice || status}</p>
           </>
         )}

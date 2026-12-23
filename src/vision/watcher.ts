@@ -1,4 +1,4 @@
-import { type Calibration, boardSquare, drift } from './calibration';
+import { type Calibration, boardSquare, drift, grow } from './calibration';
 import { cameraOpen, findBoard, findTips, grab, video } from './camera';
 import { apply } from './geometry';
 import { SIDE, changedNear, compare, toGray } from './motion';
@@ -31,7 +31,7 @@ export function watch(c: Calibration, emit: (e: WatchEvent) => void) {
   const look = () => toGray(grab(SIDE, zone).data);
 
   async function hasMoved(): Promise<boolean> {
-    const { calibration } = await findBoard();
+    const calibration = await findBoard([grow(zone, 1.1), grow(zone, 1.6)]);
     if (stopped || !calibration || drift(c, calibration) <= MOVED_MM) return false;
     paused = true;
     emit({ type: 'moved' });
