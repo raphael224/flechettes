@@ -4,10 +4,12 @@ import { VitePWA } from 'vite-plugin-pwa';
 export default defineConfig({
   base: './', // chemins relatifs : fonctionne dans un sous-dossier GitHub Pages
   oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
+  worker: { format: 'es' },
   plugins: [
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['apple-touch-icon.png'],
+      workbox: { globPatterns: ['**/*.{js,mjs,css,html,png,wasm,onnx}'], maximumFileSizeToCacheInBytes: 40e6 },
       manifest: {
         name: 'Fléchettes', short_name: 'Fléchettes', lang: 'fr',
         display: 'standalone', background_color: '#0b0d10', theme_color: '#0b0d10',
