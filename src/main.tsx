@@ -90,7 +90,7 @@ function App() {
   return (
     <>
       {screen === 'stats' ? <Stats /> : screen === 'settings' ? <Settings prefs={prefs} set={setPrefs} />
-        : <Home saved={game} onResume={() => { unlockSound(); setScreen('game'); }} onMode={(setup) => setScreen({ setup })} />}
+        : <Home saved={game} onResume={() => { unlockSound(); say('On reprend'); setScreen('game'); }} onMode={(setup) => setScreen({ setup })} />}
       <nav class="tabs">
         {TABS.map(([id, icon, text]) => (
           <button key={id} aria-current={screen === id || (id === 'home' && screen === 'game') ? 'page' : undefined} onClick={() => setScreen(id)}><Icon name={icon} />{text}</button>

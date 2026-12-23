@@ -31,7 +31,7 @@ export function Play({ game, update, say, prefs, setPrefs, saveFailed, calibrati
   const [doubts, setDoubts] = useState<Record<number, Detection>>({}); // fléchettes comptées au plus probable
   const [notice, setNotice] = useState('');
   const [status, setStatus] = useState('Préparation… ne lance pas encore');
-  const [seen, setSeen] = useState<Detection[]>([]);
+  const [seen, setSeen] = useState<Record<number, Detection>>({}); // pointes repérées, par numéro de fléchette
   const [grid, setGrid] = useState(calibration); // suit le téléphone s'il bouge
   useEffect(() => keepAwake(setAwake), []);
 
@@ -67,7 +67,7 @@ export function Play({ game, update, say, prefs, setPrefs, saveFailed, calibrati
     setEditing(null);
     setAdding(false);
     setDoubts({});
-    setSeen([]);
+    setSeen({});
     setNotice(note);
     update(after);
     if (n.over) {
@@ -95,7 +95,7 @@ export function Play({ game, update, say, prefs, setPrefs, saveFailed, calibrati
     const d = e.detection;
     const g = addDart(game, d.dart);
     setNotice('');
-    setSeen((all) => [...all, d]);
+    setSeen({ ...seen, [darts.length]: d });
     if (!d.sure) setDoubts({ ...doubts, [darts.length]: d });
     update(g);
     announce(g, `${spoken(d.dart)}${d.sure ? '' : ', je crois'}`);
@@ -109,11 +109,15 @@ export function Play({ game, update, say, prefs, setPrefs, saveFailed, calibrati
     return () => w.stop();
   }, [calibration]);
 
-  const settled = (i: number) => setDoubts((all) => Object.fromEntries(Object.entries(all).filter(([k]) => +k !== i)));
+  /** Une correction lève le doute et met à jour l'étiquette sur l'image. */
+  const settled = (i: number, d?: Dart) => {
+    setDoubts((all) => Object.fromEntries(Object.entries(all).filter(([k]) => +k !== i)));
+    if (d && seen[i]) setSeen({ ...seen, [i]: { ...seen[i], dart: d, sure: true } });
+  };
   const pick = (d: Dart) => {
     if (editing === null && over) return;
     const g = editing === null ? addDart(game, d) : correctDart(game, editing, d);
-    if (editing !== null) settled(editing);
+    if (editing !== null) settled(editing, d);
     setEditing(null);
     setAdding(false);
     setNotice('');
@@ -121,7 +125,7 @@ export function Play({ game, update, say, prefs, setPrefs, saveFailed, calibrati
     announce(g);
   };
   const fix = (i: number, d: Dart | null) => {
-    settled(i);
+    settled(i, d ?? doubts[i]?.dart);
     if (!d) return;
     const g = correctDart(game, i, d);
     update(g);
@@ -132,8 +136,9 @@ export function Play({ game, update, say, prefs, setPrefs, saveFailed, calibrati
     setEditing(null);
     setNotice('');
     // Une fléchette retirée emporte son doute et son repère ; revenir au tour précédent les efface tous.
-    setDoubts((all) => Object.fromEntries(Object.entries(all).filter(([k]) => +k < darts.length - 1)));
-    setSeen((all) => (darts.length ? all.slice(0, -1) : []));
+    const keep = (all: Record<number, Detection>) => Object.fromEntries(Object.entries(all).filter(([k]) => +k < darts.length - 1));
+    setDoubts(keep);
+    setSeen(keep);
     update(undo(game));
   };
   const manual = !calibration || editing !== null || adding;
@@ -182,7 +187,7 @@ export function Play({ game, update, say, prefs, setPrefs, saveFailed, calibrati
       <section class="entry">
         {manual ? <Dartboard onPick={pick} aim={editing === null ? aims(game, v) : []} /> : (
           <>
-            <CameraView calibration={grid} zone={boardSquare(grid ?? calibration)} tips={seen} />
+            <CameraView calibration={grid} zone={boardSquare(grid ?? calibration)} tips={Object.values(seen)} />
             {doubt !== undefined ? (
               <div class="doubt">
                 <span>Pas sûr :</span>
@@ -190,7 +195,8 @@ export function Play({ game, update, say, prefs, setPrefs, saveFailed, calibrati
                 {doubts[doubt]!.others.map((d) => <button key={label(d)} onClick={() => fix(doubt, d)}>{label(d)}</button>)}
                 <button onClick={() => setEditing(doubt)}>Autre</button>
               </div>
-            ) : <p class={`live ${status.startsWith('Prêt') ? 'ready' : ''}`}>{notice || status.split(' · ')[0]}</p>}
+            ) : status.startsWith('⚠') ? <button class="danger" onClick={recalibrate}>Caméra arrêtée : la relancer</button>
+              : <p class={`live ${status.startsWith('Prêt') ? 'ready' : ''}`}>{notice || status.split(' · ')[0]}</p>}
           </>
         )}
         <div class={`actions ${calibration ? 'four' : ''}`}>

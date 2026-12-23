@@ -1,4 +1,4 @@
-import { type Dart, type Radii, dartAt, label, wireDistance } from '../board';
+import { type Dart, type Radii, dartAt, label } from '../board';
 import type { P } from './geometry';
 
 /** Case de la carte de probabilité « la pointe de la nouvelle fléchette est ici » (coordonnées 0..1). */
@@ -19,7 +19,7 @@ export const LIMITS = {
   restlessTicks: 14, // l'image ne se calme jamais tout à fait : on analyse quand même
   newDart: 0.00028, // plus petite surface changée par une fléchette
   tooMuch: 0.12, // main, joueur ou lumière : ce n'est pas une fléchette
-  sure: 0.6, // au-dessous, le score est compté mais signalé « pas sûr »
+  sure: 0.7, // probabilité du score ; au-dessous, le score est compté mais signalé « pas sûr »
 } as const;
 
 /** Décide quand l'image mérite une analyse. */
@@ -63,16 +63,17 @@ export function locate({ cells }: Heat, toBoard: (p: P) => P, radii: Radii, spre
   if (!mass) return null;
   const centre: P = [near.reduce((s, c) => s + c.x * c.p, 0) / mass, near.reduce((s, c) => s + c.y * c.p, 0) / mass];
   const [x, y] = toBoard(centre);
-  const dart = dartAt(x, y, radii);
-  // Le doute vient de deux choses : une autre pointe possible ailleurs, ou un fil tout proche.
+  // Le score retenu est celui qui rassemble le plus de probabilité : une pointe entre deux secteurs
+  // ou deux pointes possibles partagent la probabilité, et la confiance baisse d'elle-même.
   const chances = new Map<string, { dart: Dart; p: number }>();
   for (const c of cells) {
-    const d = dartAt(...toBoard([c.x, c.y]), radii);
-    const old = chances.get(label(d));
-    chances.set(label(d), { dart: d, p: (old?.p ?? 0) + c.p });
+    const dart = dartAt(...toBoard([c.x, c.y]), radii);
+    const old = chances.get(label(dart));
+    chances.set(label(dart), { dart, p: (old?.p ?? 0) + c.p });
   }
-  const others = [...chances.values()].filter((c) => label(c.dart) !== label(dart) && c.p > 0.02).sort((a, b) => b.p - a.p);
-  const wire = wireDistance(x, y, radii);
-  const confidence = mass * Math.min(1, 0.5 + wire / 2);
-  return { x, y, at: centre, dart, sure: confidence >= LIMITS.sure, confidence, others: others.slice(0, 2).map((c) => c.dart) };
+  const [best, ...others] = [...chances.values()].sort((a, b) => b.p - a.p);
+  return {
+    x, y, at: centre, dart: best!.dart, sure: best!.p >= LIMITS.sure, confidence: best!.p,
+    others: others.filter((c) => c.p > 0.02).slice(0, 2).map((c) => c.dart),
+  };
 }

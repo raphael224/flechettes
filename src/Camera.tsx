@@ -111,6 +111,7 @@ export function CameraView({ calibration, zone, tips = [], onHandles, onZone }: 
           </g>
         )}
         {inv && SECTORS.map((s, i) => {
+          if (s !== 20 && !onHandles) return null; // en jeu, on garde l'image dégagée
           const [x, y] = at(190, i * 18).split(',');
           return <text key={s} x={x} y={y} class={s === 20 ? 'top' : ''}>{s}</text>;
         })}
@@ -160,7 +161,7 @@ export function Calibrate({ onDone, onManual, onBack }: { onDone: (c: Calibratio
       if (found) {
         setCalibration(found);
         setZone(clampZone(grow(boardSquare(found), 1.05)));
-        setMessage('Cible trouvée. Zoome pour vérifier que la grille suit les fils et que le 20 jaune est sur le vrai 20.');
+        setMessage('Cible trouvée. Vérifie que le 20 jaune est sur le vrai 20.');
       } else {
         setCalibration(parseCalibration(store.get(SAVED)) ?? defaultCalibration());
         setMessage('Cible non trouvée, ou téléphone encore en mouvement. Zoome dessus en la gardant entière et réessaie, ou place les 4 repères à la main.');
@@ -219,7 +220,7 @@ export function Calibrate({ onDone, onManual, onBack }: { onDone: (c: Calibratio
         <button class="round" aria-label="Retour" onClick={onBack}><Icon name="back" /></button>
         <h1>Calibrage</h1>
       </header>
-      <p>Retire toutes les fléchettes. Le téléphone peut être sur le côté, bien fixe, avec la cible entière à l’image.</p>
+      <p>Retire les fléchettes, cale le téléphone, cible entière à l’image.</p>
       <CameraView calibration={calibration} zone={zone} onZone={setZone} onHandles={(p) => {
         const c = fromHandles(p, calibration!.radii);
         if (c && c.h.every(Number.isFinite)) setCalibration(c);
@@ -230,7 +231,7 @@ export function Calibrate({ onDone, onManual, onBack }: { onDone: (c: Calibratio
           onInput={(e) => { const v = +e.currentTarget.value; setZone((z) => zoomAt(z, 2 ** -v)); }} />
         <button aria-label="Zoomer" onClick={() => setZone((z) => zoomAt(z, z.size / 1.4))}>+</button>
       </div>
-      <p class="live">Zoom ×{(1 / zone.size).toFixed(1).replace('.', ',')} · deux doigts pour zoomer, un doigt pour déplacer</p>
+      <p class="live">Zoom ×{(1 / zone.size).toFixed(1).replace('.', ',')} · pince pour zoomer, glisse pour déplacer</p>
       {advice && <p class="warn">{advice}</p>}
       {message && <p class="message" role="status">{message}</p>}
       {error && <p class="warn" role="alert">{error}</p>}

@@ -34,7 +34,7 @@ export function watch(start: Calibration, emit: (e: WatchEvent) => void) {
   let previous: Float32Array | null = null;
   let reference: Shot | null = null; // dernière image analysée
   let empty: Shot | null = null; // cible sans fléchette
-  let planted = 0;
+  let occupied = false; // quelque chose est planté dans la cible, reconnu ou non
   let busy = false;
   let stopped = false;
   let blockedSince = 0;
@@ -92,7 +92,7 @@ export function watch(start: Calibration, emit: (e: WatchEvent) => void) {
 
   async function step() {
     if (document.visibilityState !== 'visible') return;
-    if (!cameraOpen()) { status('⚠ Caméra arrêtée : touche « Recalibrer la caméra »'); return; }
+    if (!cameraOpen()) { status('⚠ Caméra arrêtée'); return; }
     if (video.paused) { await video.play(); return; }
     if (!reference || !empty) {
       status('Préparation… ne lance pas encore');
@@ -148,8 +148,8 @@ export function watch(start: Calibration, emit: (e: WatchEvent) => void) {
         board = { ...board, h: mul(board.h, mul(z, mul(invert(sinceEmpty.toB), invert(z)))) };
       }
       empty = now;
-      if (planted) {
-        planted = 0;
+      if (occupied) {
+        occupied = false;
         emit({ type: 'takeout' });
         // Cible vide et immobile : bon moment pour vérifier la grille en silence.
         const check = await findBoard([grow(zone, 1.1)]);
@@ -158,6 +158,7 @@ export function watch(start: Calibration, emit: (e: WatchEvent) => void) {
       status(`Prêt · ${speed}`);
       return;
     }
+    occupied = true;
     const toBoard = ([x, y]: P): P => {
       const back = Number.isFinite(sinceEmpty.shift) ? invert(sinceEmpty.toB) : UNIT;
       const [u, v] = apply(back, [x, y]);
@@ -188,7 +189,7 @@ export function watch(start: Calibration, emit: (e: WatchEvent) => void) {
     retries = 0;
     const fresh = found;
     record(fresh ? `${JSON.stringify(fresh.dart)} ${fresh.confidence.toFixed(2)}` : `rien ${heat.none.toFixed(2)}`);
-    if (fresh) { planted++; emit({ type: 'dart', detection: fresh }); }
+    if (fresh) emit({ type: 'dart', detection: fresh });
     status(`Prêt · ${speed}`);
   }
 
