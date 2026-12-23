@@ -5,7 +5,7 @@ import {
 } from '../src/vision/calibration';
 import { type Mat3, apply, homography, invert, mul } from '../src/vision/geometry';
 import { SIDE, changedNear, compare, toGray } from '../src/vision/motion';
-import { Tracker } from '../src/vision/tracker';
+import { Tracker, fuse } from '../src/vision/tracker';
 
 /** Cible vue de biais : mm → image, avec perspective. */
 const view = (tilt: number, roll: number): Mat3 => {
@@ -84,6 +84,10 @@ describe('comparaison d’images', () => {
   };
   const plain = image((x) => 60 + (x % 50));
   it('ignore un changement global de lumière', () => expect(compare(plain, image((x) => 90 + (x % 50))).ratio).toBe(0));
+  it('ignore une cible qui tremble', () => {
+    const board = (dx: number, dy: number) => image((x, y) => 120 + 90 * Math.sin((x + dx) / 9) * Math.sin((y + dy) / 11));
+    expect(compare(board(0, 0), board(1.6, -1.2)).ratio).toBeLessThan(0.0002);
+  });
   it('voit un petit objet et le situe', () => {
     const c = compare(plain, image((x, y) => (x > 100 && x < 110 && y > 200 && y < 230 ? 250 : 60 + (x % 50))));
     expect(c.ratio).toBeGreaterThan(0.001);
@@ -98,9 +102,26 @@ describe('suivi des fléchettes', () => {
   const S5 = polar(130, -18);
   it('attend le calme avant d’analyser, et ignore une main', () => {
     const t = new Tracker(RADII);
-    expect([t.tick(0.05, 0.05), t.tick(0, 0.01), t.tick(0, 0.01), t.tick(0, 0.01), t.tick(0, 0.01)]).toEqual(['wait', 'wait', 'wait', 'wait', 'analyse']);
+    expect([t.tick(0.05, 0.05), t.tick(0, 0.01), t.tick(0, 0.01), t.tick(0, 0.01)]).toEqual(['wait', 'wait', 'wait', 'analyse']);
     expect(t.tick(0, 0)).toBe('wait');
     expect(t.tick(0, 0.4)).toBe('blocked');
+  });
+  it('finit par analyser même si l’image n’est jamais calme', () => {
+    const t = new Tracker(RADII);
+    const all = Array.from({ length: 14 }, () => t.tick(0.01, 0.01));
+    expect(all.at(-1)).toBe('analyse');
+    expect(all.slice(0, -1).every((a) => a === 'wait')).toBe(true);
+  });
+  it('préfère la nouvelle fléchette à un vieux trou voisin', () => {
+    const t = new Tracker(RADII);
+    t.holes = [tip(...S5, 0.4)];
+    expect(label(t.choose([tip(...S5, 0.45), tip(...T20, 0.35)])!.best && dartAt(t.choose([tip(...S5, 0.45), tip(...T20, 0.35)])!.best.x, t.choose([tip(...S5, 0.45), tip(...T20, 0.35)])!.best.y))).toBe('T20');
+  });
+  it('réunit plusieurs analyses de la même scène', () => {
+    const f = fuse([[tip(0, 100, 0.2), tip(50, 0, 0.3)], [tip(1, 100, 0.4)], [tip(0, 101, 0.3)]]).sort((a, b) => b.score - a.score);
+    expect(f).toHaveLength(2);
+    expect(f[0]!.score).toBeCloseTo(0.3, 5);
+    expect(f[1]!.score).toBeCloseTo(0.1, 5);
   });
   it('ne compte chaque fléchette qu’une fois, puis voit le retrait', () => {
     const t = new Tracker(RADII);

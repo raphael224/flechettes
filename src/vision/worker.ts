@@ -126,7 +126,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const reply: Response = { id: data.id, ms: 0, engine };
   try {
     if (data.type === 'calibrate') reply.calibration = await calibrate(data.base, data.image);
-    else reply.tips = decode(await run(data.base, 'darts', data.image), 1, data.image.side, 0.05, 0.008);
+    else reply.tips = decode(await run(data.base, 'darts', data.image), 1, data.image.side, 0.015, 0.008);
   } catch (e) {
     reply.error = e instanceof Error ? e.message : String(e);
   }

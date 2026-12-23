@@ -124,10 +124,9 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
   const [editing, setEditing] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   const [awake, setAwake] = useState(true);
-  const [queue, setQueue] = useState<Detection[]>([]); // la première attend une confirmation
-  const [leaving, setLeaving] = useState(false); // fléchettes retirées avant la confirmation
+  const [doubts, setDoubts] = useState<Record<number, Detection>>({}); // fléchettes comptées au plus probable
   const [notice, setNotice] = useState('');
-  const [status, setStatus] = useState('Prêt');
+  const [status, setStatus] = useState('Préparation… ne lance pas encore');
   const [seen, setSeen] = useState<Detection[]>([]);
   const [moved, setMoved] = useState(false);
   const watcher = useRef<Watcher | null>(null);
@@ -153,37 +152,12 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
     const n = view(after);
     setEditing(null);
     setAdding(false);
-    setQueue([]);
-    setLeaving(false);
+    setDoubts({});
     setSeen([]);
     setNotice(note);
     update(after);
     say(`${n.players[n.current]!.name}, ${n.turn.before}`);
   };
-  /** Compte les fléchettes sûres en tête de file et s'arrête à la première qui demande confirmation. */
-  const settle = (g: Game, list: Detection[], leave: boolean, first = '') => {
-    let next = g;
-    let words = first;
-    let rest = list;
-    while (rest[0]?.sure) {
-      if (view(next).turn.outcome === 'open') {
-        next = addDart(next, rest[0].dart);
-        words = [words, spoken(rest[0].dart)].filter(Boolean).join('. ');
-      }
-      rest = rest.slice(1);
-    }
-    if (view(next).turn.outcome !== 'open') rest = [];
-    setQueue(rest);
-    setLeaving(leave && rest.length > 0);
-    if (leave && !rest.length) {
-      const count = view(next).darts.length;
-      advance(next, view(next).turn.outcome === 'open' ? `Tour précédent : ${count} fléchette${count > 1 ? 's' : ''} comptée${count > 1 ? 's' : ''}. Une erreur ? Touche Annuler.` : '');
-      return;
-    }
-    if (next !== game) { update(next); announce(next, words); }
-    if (rest[0]) say(`${spoken(rest[0].dart)}, à confirmer`);
-  };
-
   const handle = (e: WatchEvent) => {
     if (e.type === 'status') { setStatus(e.text); return; }
     if (e.type === 'error') { setNotice(`Analyse impossible : ${e.text}`); return; }
@@ -196,13 +170,21 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
     }
     if (e.type === 'fallen') { setNotice('Une fléchette semble tombée ou retirée. Si elle est tombée, corrige-la en « Manqué ».'); return; }
     if (e.type === 'takeout') {
-      if (darts.length || queue.length || e.seen) settle(game, queue, true);
+      const n = darts.length;
+      const guessed = Object.values(doubts).map((d) => label(d.dart)).join(', ');
+      if (n || e.seen) {
+        advance(game, over && !guessed ? '' : `Tour précédent : ${n} fléchette${n > 1 ? 's' : ''} comptée${n > 1 ? 's' : ''}${guessed ? ` (pas sûr : ${guessed})` : ''}. Une erreur ? Touche Annuler.`);
+      }
       return;
     }
     if (over) return;
+    const d = e.detection;
+    const g = addDart(game, d.dart);
     setNotice('');
-    setSeen((s) => [...s, e.detection]);
-    if (queue.length) setQueue([...queue, e.detection]); else settle(game, [e.detection], false);
+    setSeen((all) => [...all, d]);
+    if (!d.sure) setDoubts({ ...doubts, [darts.length]: d });
+    update(g);
+    announce(g, `${spoken(d.dart)}${d.sure ? '' : ', je crois'}`);
   };
   const handler = useRef(handle);
   handler.current = handle;
@@ -215,21 +197,26 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
   }, [calibration, won]);
 
   const pick = (d: Dart) => {
-    if (editing === null && queue.length) { confirmFirst(d); return; }
     if (editing === null && over) return;
     const g = editing === null ? addDart(game, d) : correctDart(game, editing, d);
+    if (editing !== null) settled(editing);
     setEditing(null);
     setAdding(false);
     setNotice('');
     update(g);
     announce(g);
   };
-  const confirmFirst = (d: Dart | null) => {
-    setAdding(false);
-    settle(d ? addDart(game, d) : game, queue.slice(1), leaving);
+  const settled = (i: number) => setDoubts((all) => Object.fromEntries(Object.entries(all).filter(([k]) => +k !== i)));
+  const fix = (i: number, d: Dart | null) => {
+    settled(i);
+    if (!d) return;
+    const g = correctDart(game, i, d);
+    update(g);
+    announce(g, spoken(d));
   };
+  const doubt = Object.keys(doubts).map(Number).filter((i) => i < darts.length).pop();
   const next = () => { watcher.current?.newTurn(); advance(game); };
-  const back = () => { setEditing(null); setQueue([]); setNotice(''); update(undo(game)); };
+  const back = () => { setEditing(null); setDoubts({}); setNotice(''); update(undo(game)); };
   const quit = () => { if (confirm('Abandonner cette partie ? Elle sera effacée.')) update(null); };
   const manual = !calibration || editing !== null || adding;
 
@@ -294,24 +281,20 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
             <p>Le comptage est en pause pour ne pas donner de faux scores.</p>
             <button class="primary big" onClick={() => { setMoved(false); recalibrate(); }}>Recalibrer</button>
           </div>
-        ) : queue[0] && calibration && !manual ? (
-          <div class="ask">
-            <strong>{label(queue[0].dart)} ?</strong>
-            <p>Je ne suis pas sûr : {queue[0].reason}.</p>
-            <div class="answers">
-              <button class="primary big" onClick={() => confirmFirst(queue[0]!.dart)}>Oui, {label(queue[0].dart)}</button>
-              {neighbours(queue[0], calibration).map((d) => <button class="big" key={label(d)} onClick={() => confirmFirst(d)}>{label(d)}</button>)}
-              <button onClick={() => setAdding(true)}>Autre score</button>
-              <button onClick={() => confirmFirst(null)}>Pas de fléchette</button>
-            </div>
-          </div>
         ) : manual ? <Dartboard onPick={pick} /> : (
           <>
             <CameraView calibration={calibration} zone={boardSquare(calibration)} tips={seen} />
-            <p class="live">{notice || status}</p>
+            {doubt !== undefined && calibration ? (
+              <div class="doubt">
+                <span>{label(doubts[doubt]!.dart)}, pas sûr :</span>
+                <button onClick={() => fix(doubt, null)}>✓ {label(doubts[doubt]!.dart)}</button>
+                {neighbours(doubts[doubt]!, calibration).map((d) => <button key={label(d)} onClick={() => fix(doubt, d)}>{label(d)}</button>)}
+                <button onClick={() => setEditing(doubt)}>Autre</button>
+              </div>
+            ) : <p class="live">{notice || status}</p>}
           </>
         )}
-        {!(calibration && (moved || (queue[0] && !manual))) && <div class={`actions ${calibration ? 'four' : ''}`}>
+        {!(calibration && moved) && <div class={`actions ${calibration ? 'four' : ''}`}>
           <button onClick={back} disabled={game.turns.length === 1 && !darts.length}>Annuler</button>
           {calibration && (manual
             ? <button onClick={() => { setAdding(false); setEditing(null); }}>📷 Retour</button>
@@ -319,7 +302,7 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
           <button onClick={() => pick(MISS)} disabled={over && editing === null}>Manqué</button>
           <button class="primary" onClick={next}>{v.players.length > 1 ? 'Joueur suivant' : 'Tour suivant'}</button>
         </div>}
-        {calibration && (moved || queue[0]) ? null : !manual ? <button class="link" onClick={recalibrate}>Recalibrer la caméra</button>
+        {calibration && moved ? null : !manual ? <button class="link" onClick={recalibrate}>Recalibrer la caméra</button>
           : !calibration && <button class="link" onClick={() => setAuto(true)}>📷 Compter avec la caméra</button>}
       </section>
     </main>

@@ -2,7 +2,7 @@ import { type Calibration, boardSquare, drift, grow } from './calibration';
 import { cameraOpen, findBoard, findTips, grab, video } from './camera';
 import { apply } from './geometry';
 import { SIDE, changedNear, compare, toGray } from './motion';
-import { type Detection, Tracker } from './tracker';
+import { type Detection, LIMITS, type Tip, Tracker, fuse } from './tracker';
 
 export type WatchEvent =
   | { type: 'dart'; detection: Detection }
@@ -12,7 +12,8 @@ export type WatchEvent =
   | { type: 'error'; text: string };
 
 const TICK = 150;
-const MOVED_MM = 4;
+const MOVED_MM = 3;
+const SHIFTED = 2; // décalage durable, en pixels de la zone (1,1 mm chacun), qui mérite une vérification
 
 /** Surveille la cible en direct et signale ce qui s'y passe. Suppose une cible vide au démarrage. */
 export function watch(c: Calibration, emit: (e: WatchEvent) => void) {
@@ -26,9 +27,21 @@ export function watch(c: Calibration, emit: (e: WatchEvent) => void) {
   let stopped = false;
   let paused = false;
   let blockedSince = 0;
+  let retries = 0;
   let last = '';
+  let speed = '';
   const status = (text: string) => { if (text !== last) { last = text; emit({ type: 'status', text }); } };
   const look = () => toGray(grab(SIDE, zone).data);
+
+  /** Analyse l'image actuelle ; `mask` dit où l'image a changé. */
+  async function tipsNow(mask?: Uint8Array): Promise<Tip[]> {
+    const { tips, ms, engine } = await findTips(zone);
+    speed = `analyse ${(ms / 1000).toFixed(1).replace('.', ',')} s, ${engine === 'webgpu' ? 'puce graphique' : 'processeur'}`;
+    return tips.map((t) => {
+      const [x, y] = apply(c.h, [zone.x + t.x * zone.size, zone.y + t.y * zone.size]);
+      return { x, y, score: t.score, changed: !mask || changedNear(mask, t.x, t.y, near) };
+    });
+  }
 
   async function hasMoved(): Promise<boolean> {
     const calibration = await findBoard([grow(zone, 1.1), grow(zone, 1.6)]);
@@ -37,43 +50,55 @@ export function watch(c: Calibration, emit: (e: WatchEvent) => void) {
     emit({ type: 'moved' });
     return true;
   }
+  /** Une main ou une autre fléchette est arrivée pendant l'analyse : on recommencera avec l'image suivante. */
+  const disturbed = (now: Float32Array) => compare(now, look()).ratio > LIMITS.newDart * 2 && retries++ < 4;
 
   async function step() {
     if (document.visibilityState !== 'visible') return;
     if (!cameraOpen()) { status('⚠ Caméra arrêtée : touche « Recalibrer la caméra »'); return; }
     if (video.paused) { await video.play(); return; }
+    if (!previous || !reference || !empty) {
+      // Charge le modèle avant la première fléchette et repère les vieux trous qui ressemblent à des pointes.
+      status('Préparation… ne lance pas encore');
+      const start = look();
+      tracker.holes = await tipsNow();
+      previous = reference = empty = start; // prise avant l'analyse : une fléchette lancée trop tôt sera vue ensuite
+      return;
+    }
     const now = look();
-    if (!previous || !reference || !empty) { previous = reference = empty = now; return; }
     const motion = compare(previous, now).ratio;
     previous = now;
     const change = compare(reference, now);
-    const action = tracker.tick(motion, change.ratio);
-    if (action !== 'blocked') blockedSince = 0;
-    if (action === 'wait') { status(motion > 0.0015 ? 'Mouvement…' : 'Prêt'); return; }
+    let action = tracker.tick(motion, change.ratio);
+    if (action === 'wait') { status(motion > LIMITS.motion ? `Mouvement… (${(motion * 100).toFixed(1).replace('.', ',')} %)` : `Prêt · ${speed}`); return; }
     if (action === 'blocked') {
       status('Vue gênée ou lumière changée');
       blockedSince ||= Date.now();
       if (Date.now() - blockedSince > 5000) {
         blockedSince = 0;
-        // Tout a changé mais rien ne bouge : téléphone déplacé, ou simple changement de lumière.
-        if (!await hasMoved() && !tracker.known.length) reference = empty = now;
+        // Tout a changé mais rien ne bouge : téléphone déplacé, ou changement de lumière.
+        if (await hasMoved()) return;
+        if (tracker.known.length) action = 'analyse'; else reference = empty = now;
       }
-      return;
+      if (action === 'blocked') return;
     }
+    blockedSince = 0;
     status('Analyse…');
-    const { tips, ms, engine } = await findTips(zone);
-    if (stopped) return;
-    // Si quelque chose a bougé pendant l'analyse, on ne conclut rien : on recommencera au calme.
-    if (compare(now, look()).ratio > 0.003) return;
-    // Bien plus de changement qu'une fléchette n'en cause : on vérifie que rien n'a bougé avant de compter.
-    if (change.ratio > 0.025 && await hasMoved()) return;
-    const fromEmpty = compare(empty, now).ratio;
-    const result = tracker.analyse(tips.map((t) => {
-      const [x, y] = apply(c.h, [zone.x + t.x * zone.size, zone.y + t.y * zone.size]);
-      return { x, y, score: t.score, changed: changedNear(change.mask, t.x, t.y, near) };
-    }), fromEmpty, change.ratio);
+    let tips = await tipsNow(change.mask);
+    if (stopped || disturbed(now)) return;
+    const sinceEmpty = compare(empty, now);
+    if ((change.ratio > 0.025 || sinceEmpty.shift > SHIFTED) && await hasMoved()) return;
+    const first = tracker.choose(tips);
+    if (first ? first.reason : change.ratio > LIMITS.missed) {
+      // Un doute : on regarde deux images de plus avant de trancher.
+      status('Je vérifie…');
+      tips = fuse([tips, await tipsNow(change.mask), await tipsNow(change.mask)]);
+      if (stopped || disturbed(now)) return;
+    }
+    retries = 0;
+    const result = tracker.analyse(tips, sinceEmpty.ratio, change.ratio);
     reference = now;
-    status(`Prêt (${(ms / 1000).toFixed(1).replace('.', ',')} s, ${engine === 'webgpu' ? 'puce graphique' : 'processeur'})`);
+    status(`Prêt · ${speed}`);
     for (const detection of result.added) emit({ type: 'dart', detection });
     if (result.missed && !await hasMoved()) emit({ type: 'missed' });
     if (result.fallen) emit({ type: 'fallen' });
