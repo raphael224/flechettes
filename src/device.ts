@@ -38,3 +38,26 @@ export function keepAwake(onStatus: (ok: boolean) => void): () => void {
     void lock?.release();
   };
 }
+
+let audio: AudioContext | null = null;
+/** iOS n'autorise le son qu'après un geste : à appeler au toucher qui lance la partie. */
+export function unlockSound() {
+  try { audio ??= new AudioContext(); void audio.resume(); } catch { /* pas de son */ }
+}
+/** Petit son : une note par fréquence, à la suite. */
+export function chime(...notes: number[]) {
+  if (!audio || audio.state !== 'running') return;
+  notes.forEach((f, i) => {
+    const at = audio!.currentTime + i * 0.09;
+    const osc = audio!.createOscillator();
+    const gain = audio!.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = f;
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(0.25, at + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+    osc.connect(gain).connect(audio!.destination);
+    osc.start(at);
+    osc.stop(at + 0.25);
+  });
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type Dart, type Multiplier } from '../src/board';
-import { type Game, addDart, correctDart, evaluate, newGame, nextPlayer, parseGame, undo, view } from '../src/game';
+import { type Game, addDart, correctDart, aims, evaluate, type Mode, newConfig, newGame, nextPlayer, parseGame, rematch, undo, view } from '../src/game';
 
 const d = (s: string): Dart => {
   if (s === 'BULL') return { sector: 25, mult: 2 };
@@ -8,7 +8,7 @@ const d = (s: string): Dart => {
   return { sector: Number(m[2]), mult: ({ '': 1, D: 2, T: 3 }[m[1]!] ?? 1) as Multiplier };
 };
 const ds = (s: string) => s.split(' ').filter(Boolean).map(d);
-const game = (players = ['A', 'B'], doubleOut = true, start: 301 | 501 = 501) => newGame({ start, doubleOut, players });
+const game = (players = ['A', 'B'], doubleOut = true, start: 301 | 501 = 501) => newGame({ ...newConfig('x01', players), start, doubleOut });
 const turn = (g: Game, s: string) => nextPlayer(ds(s).reduce(addDart, g));
 
 describe('règles d’un tour', () => {
@@ -49,7 +49,7 @@ describe('déroulement', () => {
   it('partie 501 en 9 fléchettes', () => {
     const g = ds('T20 T19 D12').reduce(addDart, turn(turn(game(['A']), 'T20 T20 T20'), 'T20 T20 T20'));
     const v = view(g);
-    expect(v.winner).toBe(0);
+    expect(v.winners).toEqual([0]);
     expect(v.players[0]).toMatchObject({ left: 0, turns: 3, average: 167, best: 180, count180: 2 });
     expect(nextPlayer(g)).toBe(g);
   });
@@ -76,7 +76,7 @@ describe('corrections', () => {
     expect(view(g).turn.outcome).toBe('bust');
     g = correctDart(g, 0, d('1'));
     expect(view(g)).toMatchObject({ turn: { outcome: 'open', after: 40 } });
-    expect(view(addDart(g, d('D20'))).winner).toBe(0);
+    expect(view(addDart(g, d('D20'))).winners).toEqual([0]);
   });
   it('annule une fléchette, puis le changement de joueur', () => {
     const before = ds('20 20 20').reduce(addDart, game());
@@ -86,8 +86,8 @@ describe('corrections', () => {
   });
   it('annule une victoire saisie par erreur', () => {
     const g = ds('T20 T20 BULL').reduce(addDart, { ...game(['A'], true, 301), turns: [ds('T20 T20 11'), []] });
-    expect(view(g).winner).toBe(0);
-    expect(view(undo(g))).toMatchObject({ winner: null, turn: { after: 50 } });
+    expect(view(g).winners).toEqual([0]);
+    expect(view(undo(g))).toMatchObject({ winners: [], turn: { after: 50 } });
   });
   it('ne fait rien au tout début, ou sur une fléchette absente', () => {
     const g = game();
@@ -101,7 +101,71 @@ describe('sauvegarde', () => {
     const g = turn(game(), 'T20 0 25');
     expect(parseGame(JSON.stringify(g))).toEqual(g);
   });
-  it.each([null, '', '{', '{}', '{"config":{"start":701,"doubleOut":true,"players":["A"]},"turns":[[]]}',
+  it.each([null, '', '{', '{}', '{"config":{"start":999,"doubleOut":true,"players":["A"]},"turns":[[]]}',
     '{"config":{"start":501,"doubleOut":true,"players":["A"]},"turns":[[{"sector":25,"mult":3}]]}',
   ])('rejette une sauvegarde abîmée : %s', (s) => expect(parseGame(s)).toBeNull());
+});
+
+describe('autres modes', () => {
+  const start = (mode: Mode, players = ['A', 'B'], rounds = 7) => newGame({ ...newConfig(mode, players), rounds });
+
+  it('cricket : fermer, marquer, puis plus de points quand tout le monde a fermé', () => {
+    let g = turn(start('cricket'), 'T20 20 5'); // A ferme le 20 et marque 20
+    expect(view(g).players[0]).toMatchObject({ left: 20, hits: 4, marks: [3, 0, 0, 0, 0, 0, 0] });
+    g = turn(turn(g, 'T20 0 0'), 'T20 0 0'); // B ferme, A ne marque plus
+    expect(view(g).players.map((p) => p.left)).toEqual([20, 0]);
+  });
+  it('cricket : il faut tout fermer et avoir au moins autant de points', () => {
+    const all = (g: Game) => turn(turn(turn(turn(turn(g, 'T20 T19 T18'), ''), 'T17 T16 T15'), ''), 'BULL 25 0');
+    expect(view(all(start('cricket'))).winners).toEqual([0]);
+    let g = turn(turn(start('cricket'), ''), 'T20 T20 0'); // B a 60 points
+    g = turn(turn(turn(turn(g, 'T20 T19 T18'), ''), 'T17 T16 T15'), '');
+    g = ds('BULL 25').reduce(addDart, g);
+    expect(view(g).winners).toEqual([]);
+    g = turn(turn(turn(nextPlayer(g), ''), 'T19 0 0'), ''); // 57 : pas encore
+    expect(view(g).winners).toEqual([]);
+    expect(view(addDart(g, d('19')))).toMatchObject({ winners: [0], over: true });
+  });
+  it('cricket seul : la partie finit quand tout est fermé, sans points', () => {
+    const g = ds('BULL 25').reduce(addDart, turn(turn(start('cricket', ['A']), 'T20 T20 T19'), 'T18 T17 T16'));
+    expect(view(addDart(nextPlayer(g), d('T15')))).toMatchObject({ winners: [0], players: [{ left: 0 }] });
+  });
+  it('tour de l’horloge : dans l’ordre, du 1 au bull', () => {
+    let g = turn(start('clock', ['A']), '1 3 D2');
+    expect(view(g).players[0]).toMatchObject({ left: 3, hits: 2 });
+    expect(aims(g).map((x) => x.sector)).toEqual([3, 3, 3]);
+    for (let n = 3; n <= 20; n += 3) g = turn(g, `${n} ${n + 1} ${n + 2}`);
+    expect(view(g)).toMatchObject({ winners: [], players: [{ left: 21 }] });
+    expect(view(addDart(g, d('25'))).winners).toEqual([0]);
+  });
+  it('doubles : seuls les doubles comptent, et le bull 50 pour finir', () => {
+    const g = turn(start('doubles', ['A']), '1 D1 T2');
+    expect(view(g).players[0]).toMatchObject({ left: 2, hits: 1 });
+    expect(aims({ ...g, turns: [...Array.from({ length: 6 }, (_, i) => ds(`D${3 * i + 1} D${3 * i + 2} D${3 * i + 3}`)), ds('D19 D20')] })).toEqual([d('BULL')]);
+  });
+  it('shanghai : seul le numéro de la manche compte', () => {
+    const g = turn(turn(start('shanghai'), '1 T1 5'), '0 0 0');
+    expect(view(g)).toMatchObject({ round: 2, players: [{ left: 4 }, { left: 0 }] });
+    expect(view(ds('D2 2 T2').reduce(addDart, g)).winners).toEqual([0]);
+    expect(view(ds('2 2 T2').reduce(addDart, g)).winners).toEqual([]);
+  });
+  it('score max : le meilleur total gagne une fois le dernier tour validé, égalité possible', () => {
+    const last = ds('20 20 20').reduce(addDart, turn(start('high', ['A', 'B'], 1), 'T20 0 0'));
+    expect(view(last).over).toBe(false);
+    const end = nextPlayer(last);
+    expect(view(end)).toMatchObject({ winners: [0, 1], over: true, current: 1, round: 1, players: [{ left: 60 }, { left: 60, turns: 1 }] });
+    expect(addDart(end, d('20'))).toBe(end);
+    expect(nextPlayer(end)).toBe(end);
+    expect(undo(end)).toEqual(last);
+  });
+  it('la revanche change qui commence, et chaque mode se relit à l’identique', () => {
+    expect(rematch(game(['A', 'B', 'C'])).config.players).toEqual(['B', 'C', 'A']);
+    for (const m of ['cricket', 'clock', 'doubles', 'shanghai', 'high'] as const) {
+      const g = turn(start(m), 'T20 1 D1');
+      expect(parseGame(JSON.stringify(g))).toEqual(g);
+    }
+  });
+  it('reprend une partie de l’ancienne version', () => {
+    expect(parseGame('{"config":{"start":301,"doubleOut":false,"players":["A"]},"turns":[[]]}')?.config).toMatchObject({ mode: 'x01', start: 301, doubleOut: false });
+  });
 });

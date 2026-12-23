@@ -7,6 +7,7 @@ import { backCameras, cameraError, cameraId, cameraOpen, findBoard, FULL, margin
 import { type P, apply, invert } from './vision/geometry';
 import type { Detection } from './vision/tracker';
 import { store } from './device';
+import { Icon } from './ui';
 
 const SAVED = 'flechettes.calibration';
 const LENS = 'flechettes.objectif';
@@ -133,7 +134,7 @@ export function CameraView({ calibration, zone, tips = [], onHandles, onZone }: 
   );
 }
 
-export function Calibrate({ onDone, onManual }: { onDone: (c: Calibration) => void; onManual: () => void }) {
+export function Calibrate({ onDone, onManual, onBack }: { onDone: (c: Calibration) => void; onManual: () => void; onBack: () => void }) {
   const [calibration, setCalibration] = useState<Calibration | null>(null);
   const [message, setMessage] = useState('Ouverture de la caméra…');
   const [error, setError] = useState('');
@@ -214,7 +215,10 @@ export function Calibrate({ onDone, onManual }: { onDone: (c: Calibration) => vo
 
   return (
     <main class="calibrate">
-      <h1>Calibrage</h1>
+      <header class="top">
+        <button class="round" aria-label="Retour" onClick={onBack}><Icon name="back" /></button>
+        <h1>Calibrage</h1>
+      </header>
       <p>Retire toutes les fléchettes. Le téléphone peut être sur le côté, bien fixe, avec la cible entière à l’image.</p>
       <CameraView calibration={calibration} zone={zone} onZone={setZone} onHandles={(p) => {
         const c = fromHandles(p, calibration!.radii);
