@@ -3,15 +3,15 @@ import * as ort from 'onnxruntime-web/webgpu';
 import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
 import { type Calibration, type Crossing, fitBoard, rotate } from './calibration';
 import { apply, invert } from './geometry';
+import type { Heat } from './tracker';
 
 ort.env.wasm.wasmPaths = { wasm: new URL(wasmUrl, self.location.href).href };
 ort.env.wasm.numThreads = 1; // GitHub Pages ne permet pas les fils d'exécution multiples
 ort.env.logLevel = 'error';
 
 export interface Image { data: Uint8ClampedArray; side: number }
-export interface RawTip { x: number; y: number; score: number }
-export type Request = { id: number; type: 'calibrate' | 'detect'; image: Image; base: string };
-export type Response = { id: number; error?: string; ms: number; engine: string; calibration?: Calibration | null; tips?: RawTip[] };
+export type Request = { id: number; type: 'calibrate' | 'tip' | 'point'; image: Image; before?: Image; base: string };
+export type Response = { id: number; error?: string; ms: number; engine: string; calibration?: Calibration | null; heat?: Heat };
 
 type Engine = 'webgpu' | 'wasm';
 let engine: Engine = 'gpu' in navigator ? 'webgpu' : 'wasm';
@@ -40,25 +40,36 @@ function tensor({ data, side }: Image): ort.Tensor {
   return new ort.Tensor('float32', v, [1, 3, side, side]);
 }
 
-async function runOn(base: string, name: string, image: Image, on: Engine): Promise<Float32Array> {
+/** Entrée du modèle avant/après : image actuelle puis image précédente, en bleu-vert-rouge. */
+function pair(after: Image, before: Image): ort.Tensor {
+  const n = after.side * after.side;
+  const v = new Float32Array(6 * n);
+  [after.data, before.data].forEach((data, k) => {
+    for (let i = 0, j = 0; i < n; i++, j += 4) for (let c = 0; c < 3; c++) v[(k * 3 + c) * n + i] = data[j + 2 - c]! / 255;
+  });
+  return new ort.Tensor('float32', v, [1, 6, after.side, after.side]);
+}
+
+async function runOn(base: string, name: string, input: () => ort.Tensor, on: Engine): Promise<Float32Array> {
   const s = await session(base, name, on);
-  const out = await s.run({ [s.inputNames[0]!]: tensor(image) });
+  const out = await s.run({ [s.inputNames[0]!]: input() });
   return (await out[s.outputNames[0]!]!.getData()) as Float32Array;
 }
 
 /** Le moteur graphique peut se tromper en silence sur certains téléphones : on le compare une fois au processeur, pour chaque modèle. */
-async function run(base: string, name: string, image: Image): Promise<Float32Array> {
-  if (engine === 'wasm') return runOn(base, name, image, 'wasm');
+async function run(base: string, name: string, input: () => ort.Tensor): Promise<Float32Array> {
+  if (engine === 'wasm') return runOn(base, name, input, 'wasm');
   let fast: Float32Array;
   try {
-    fast = await runOn(base, name, image, 'webgpu');
+    fast = await runOn(base, name, input, 'webgpu');
   } catch {
     engine = 'wasm';
-    return runOn(base, name, image, 'wasm');
+    return runOn(base, name, input, 'wasm');
   }
   if (verified.has(name)) return fast;
-  const safe = await runOn(base, name, image, 'wasm');
-  const from = name === 'orientation' ? 0 : (safe.length / (name === 'crossings' ? 9 : 5)) * 4;
+  let safe: Float32Array;
+  try { safe = await runOn(base, name, input, 'wasm'); } catch { verified.add(name); return fast; } // pas assez de mémoire pour vérifier
+  const from = name === 'crossings' ? (safe.length / 9) * 4 : 0; // les croisements : on compare les confiances
   let worst = 0;
   for (let i = from; i < safe.length; i++) worst = Math.max(worst, Math.abs(safe[i]! - fast[i]!));
   verified.add(name);
@@ -113,10 +124,21 @@ function straighten(image: Image, c: Calibration): Image {
   return { data, side };
 }
 
+// 0,75 et non 0,5 : pendant l'apprentissage, les positions sont comptées depuis le centre du premier pixel.
+/** Sortie [grille × grille + 1] : probabilités par case, puis « rien de nouveau ». */
+function heat(out: Float32Array): Heat {
+  const n = out.length - 1;
+  const grid = Math.sqrt(n);
+  const cells: Heat['cells'] = [];
+  for (let i = 0; i < n; i++) if (out[i]! > 0.002) cells.push({ x: ((i % grid) + 0.75) / grid, y: (Math.floor(i / grid) + 0.75) / grid, p: out[i]! });
+  return { cells, none: out[n]! };
+}
+
 async function calibrate(base: string, image: Image): Promise<Calibration | null> {
-  const fit = fitBoard(decode(await run(base, 'crossings', image), 5, image.side, 0.25, 0.012));
+  const fit = fitBoard(decode(await run(base, 'crossings', () => tensor(image)), 5, image.side, 0.25, 0.012));
   if (!fit) return null;
-  const scores = await run(base, 'orientation', straighten(image, fit));
+  const straight = straighten(image, fit);
+  const scores = await run(base, 'orientation', () => tensor(straight));
   const k = scores.indexOf(Math.max(...scores));
   return { h: rotate(fit.h, k), radii: fit.radii, auto: true };
 }
@@ -126,7 +148,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const reply: Response = { id: data.id, ms: 0, engine };
   try {
     if (data.type === 'calibrate') reply.calibration = await calibrate(data.base, data.image);
-    else reply.tips = decode(await run(data.base, 'darts', data.image), 1, data.image.side, 0.015, 0.008);
+    else reply.heat = heat(await run(data.base, data.type, () => pair(data.image, data.before!)));
   } catch (e) {
     reply.error = e instanceof Error ? e.message : String(e);
   }

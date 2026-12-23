@@ -4,8 +4,8 @@ import {
   type Crossing, boardSquare, defaultCalibration, drift, fitBoard, flatness, fromHandles, fromZone, handlePoints, parseCalibration, polar, rotate,
 } from '../src/vision/calibration';
 import { type Mat3, apply, homography, invert, mul } from '../src/vision/geometry';
-import { SIDE, changedNear, compare, toGray } from '../src/vision/motion';
-import { Tracker, fuse } from '../src/vision/tracker';
+import { SIDE, compare, toGray, warp } from '../src/vision/motion';
+import { Stillness, average, locate } from '../src/vision/tracker';
 
 /** Cible vue de biais : mm → image, avec perspective. */
 const view = (tilt: number, roll: number): Mat3 => {
@@ -86,75 +86,72 @@ describe('comparaison d’images', () => {
   it('ignore un changement global de lumière', () => expect(compare(plain, image((x) => 90 + (x % 50))).ratio).toBe(0));
   it('ignore une cible qui tremble', () => {
     const board = (dx: number, dy: number) => image((x, y) => 120 + 90 * Math.sin((x + dx) / 9) * Math.sin((y + dy) / 11));
-    expect(compare(board(0, 0), board(1.6, -1.2)).ratio).toBeLessThan(0.0002);
+    const a = board(0, 0);
+    const b = board(1.6, -1.2);
+    const c = compare(a, b);
+    expect(c.ratio).toBeLessThan(0.0002);
+    expect(c.shift).toBeCloseTo(2, 0);
+    // toB replace b sur a : les deux images se superposent (hors bords)
+    const back = warp(b, SIDE, 1, c.toB);
+    let worst = 0;
+    for (let y = 20; y < 380; y++) for (let x = 20; x < 380; x++) worst = Math.max(worst, Math.abs(back[y * SIDE + x]! - a[y * SIDE + x]!));
+    expect(worst).toBeLessThan(4);
   });
   it('voit un petit objet et le situe', () => {
     const c = compare(plain, image((x, y) => (x > 100 && x < 110 && y > 200 && y < 230 ? 250 : 60 + (x % 50))));
     expect(c.ratio).toBeGreaterThan(0.001);
-    expect(changedNear(c.mask, 0.26, 0.54, 0.02)).toBe(true);
-    expect(changedNear(c.mask, 0.7, 0.54, 0.05)).toBe(false);
+    expect(c.mask[215 * SIDE + 105]).toBe(1);
+    expect(c.mask[215 * SIDE + 280]).toBe(0);
   });
 });
 
 describe('suivi des fléchettes', () => {
-  const tip = (x: number, y: number, score = 0.9, changed = true) => ({ x, y, score, changed });
   const T20 = polar(103, 0);
-  const S5 = polar(130, -18);
-  it('attend le calme avant d’analyser, et ignore une main', () => {
-    const t = new Tracker(RADII);
+  /** Carte de probabilité centrée sur un point de la cible (mm), échelle 442 mm pour la zone. */
+  const toBoard = ([x, y]: [number, number]): [number, number] => [(x - 0.5) * 442, (0.5 - y) * 442];
+  const spot = ([x, y]: [number, number], p: number) => {
+    const u = x / 442 + 0.5;
+    const v = 0.5 - y / 442;
+    const cells = [];
+    for (let i = 0; i < 256; i++) for (let j = 0; j < 256; j++) {
+      const cx = (i + 0.5) / 256;
+      const cy = (j + 0.5) / 256;
+      const w = Math.exp(-(((cx - u) * 256) ** 2 + ((cy - v) * 256) ** 2) / 1.62) / 5.09;
+      if (w * p > 0.002) cells.push({ x: cx, y: cy, p: w * p });
+    }
+    return cells;
+  };
+  it('attend le calme, ignore une main, et finit par analyser une image jamais calme', () => {
+    const t = new Stillness();
     expect([t.tick(0.05, 0.05), t.tick(0, 0.01), t.tick(0, 0.01), t.tick(0, 0.01)]).toEqual(['wait', 'wait', 'wait', 'analyse']);
     expect(t.tick(0, 0)).toBe('wait');
     expect(t.tick(0, 0.4)).toBe('blocked');
-  });
-  it('finit par analyser même si l’image n’est jamais calme', () => {
-    const t = new Tracker(RADII);
     const all = Array.from({ length: 14 }, () => t.tick(0.01, 0.01));
     expect(all.at(-1)).toBe('analyse');
     expect(all.slice(0, -1).every((a) => a === 'wait')).toBe(true);
   });
-  it('préfère la nouvelle fléchette à un vieux trou voisin', () => {
-    const t = new Tracker(RADII);
-    t.holes = [tip(...S5, 0.4)];
-    expect(label(t.choose([tip(...S5, 0.45), tip(...T20, 0.35)])!.best && dartAt(t.choose([tip(...S5, 0.45), tip(...T20, 0.35)])!.best.x, t.choose([tip(...S5, 0.45), tip(...T20, 0.35)])!.best.y))).toBe('T20');
+  it('place la pointe au dixième de millimètre près', () => {
+    const d = locate({ cells: spot(T20, 0.95), none: 0 }, toBoard, RADII)!;
+    expect(label(d.dart)).toBe('T20');
+    expect(d.sure).toBe(true);
+    expect(Math.hypot(d.x - T20[0], d.y - T20[1])).toBeLessThan(0.2);
   });
-  it('réunit plusieurs analyses de la même scène', () => {
-    const f = fuse([[tip(0, 100, 0.2), tip(50, 0, 0.3)], [tip(1, 100, 0.4)], [tip(0, 101, 0.3)]]).sort((a, b) => b.score - a.score);
-    expect(f).toHaveLength(2);
-    expect(f[0]!.score).toBeCloseTo(0.3, 5);
-    expect(f[1]!.score).toBeCloseTo(0.1, 5);
+  it('choisit le plus probable et signale le doute', () => {
+    const d = locate({ cells: [...spot(T20, 0.55), ...spot(polar(130, -18), 0.35)], none: 0 }, toBoard, RADII)!;
+    expect(label(d.dart)).toBe('T20');
+    expect(d.sure).toBe(false);
+    expect(d.others.map(label)).toContain('5');
+    expect(locate({ cells: [], none: 1 }, toBoard, RADII)).toBeNull();
   });
-  it('ne compte chaque fléchette qu’une fois, puis voit le retrait', () => {
-    const t = new Tracker(RADII);
-    const a = t.analyse([tip(...T20)], 0.01, 0.01);
-    expect(a.added.map((d) => [label(d.dart), d.sure])).toEqual([['T20', true]]);
-    const b = t.analyse([tip(T20[0] + 1, T20[1]), tip(...S5)], 0.02, 0.01);
-    expect(b.added.map((d) => label(d.dart))).toEqual(['5']);
-    expect(t.inTurn).toBe(2);
-    expect(t.analyse([], 0.0002, 0.02).takeout).toBe(true);
-    expect(t.known).toEqual([]);
+  it('signale une pointe au ras d’un fil', () => {
+    const d = locate({ cells: spot(polar(107.2, 0), 0.98), none: 0 }, toBoard, RADII)!;
+    expect(d.sure).toBe(false);
+    expect(d.others.map(label)).toContain(label(d.dart) === 'T20' ? '20' : 'T20');
   });
-  it('ignore un vieux trou : aucun changement à cet endroit', () => {
-    const r = new Tracker(RADII).analyse([tip(...S5, 0.95, false), tip(...T20, 0.5)], 0.01, 0.01);
-    expect(label(r.added[0]!.dart)).toBe('T20');
-  });
-  it('demande confirmation quand il y a un doute', () => {
-    const sure = (...tips: ReturnType<typeof tip>[]) => new Tracker(RADII).analyse(tips, 0.01, 0.01).added[0]!.sure;
-    expect(sure(tip(...T20, 0.15))).toBe(false);
-    expect(sure(tip(...T20, 0.9), tip(...S5, 0.8))).toBe(false);
-    expect(sure(tip(...polar(98.6, 0)))).toBe(false);
-    expect(sure(tip(...T20, 0.9), tip(...S5, 0.2))).toBe(true);
-  });
-  it('signale une fléchette invisible au lieu d’inventer', () => {
-    const t = new Tracker(RADII);
-    expect(t.analyse([], 0.01, 0.01)).toMatchObject({ added: [], missed: true });
-    expect(t.analyse([], 0.0001, 0.01).takeout).toBe(true);
-    expect(new Tracker(RADII).analyse([], 0.0006, 0.0006).missed).toBe(false);
-  });
-  it('ne prend pas une fléchette tombée pour un retrait complet', () => {
-    const t = new Tracker(RADII);
-    t.analyse([tip(...T20)], 0.01, 0.01);
-    t.analyse([tip(...T20), tip(...S5)], 0.02, 0.01);
-    expect(t.analyse([tip(...T20)], 0.01, 0.01)).toMatchObject({ fallen: true, takeout: false });
+  it('fait la moyenne de plusieurs analyses', () => {
+    const m = average([{ cells: spot(T20, 0.8), none: 0.2 }, { cells: [], none: 1 }]);
+    expect(m.none).toBeCloseTo(0.6, 5);
+    expect(m.cells.reduce((s, c) => s + c.p, 0)).toBeCloseTo(0.4, 1);
   });
   it('mesure la distance au fil', () => {
     expect(wireDistance(0, 103)).toBeCloseTo(4, 5);

@@ -1,4 +1,5 @@
-import { type Image, type RawTip, type Request, type Response } from './worker';
+import type { Heat } from './tracker';
+import { type Image, type Request, type Response } from './worker';
 import { type Calibration, type Zone, boardSquare, drift, fromZone, grow } from './calibration';
 
 /** Caméra arrière. Un seul élément vidéo pour toute l'app : iOS supporte mal d'en recréer. */
@@ -81,7 +82,7 @@ let worker: Worker | null = null;
 let next = 0;
 const waiting = new Map<number, { ok: (r: Response) => void; ko: (e: Error) => void }>();
 
-function ask(type: Request['type'], image: Image): Promise<Response> {
+function ask(type: Request['type'], image: Image, before?: Image): Promise<Response> {
   if (!worker) {
     worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }: MessageEvent<Response>) => {
@@ -99,7 +100,7 @@ function ask(type: Request['type'], image: Image): Promise<Response> {
   const id = next++;
   return new Promise((ok, ko) => {
     waiting.set(id, { ok, ko });
-    worker!.postMessage({ id, type, image, base: document.baseURI } satisfies Request, [image.data.buffer]);
+    worker!.postMessage({ id, type, image, before, base: document.baseURI } satisfies Request);
   });
 }
 
@@ -122,7 +123,8 @@ export async function findBoard(zones: Zone[]): Promise<Calibration | null> {
   }
   return null;
 }
-export async function findTips(zone: Zone): Promise<{ tips: RawTip[]; ms: number; engine: string }> {
-  const r = await ask('detect', grab(1280, zone));
-  return { tips: r.tips ?? [], ms: r.ms, engine: r.engine };
+/** Cherche la pointe apparue entre deux images : `tip` sur toute la cible, `point` de près, en haute définition. */
+export async function findNew(model: 'tip' | 'point', after: Image, before: Image): Promise<{ heat: Heat; ms: number; engine: string }> {
+  const r = await ask(model, after, before);
+  return { heat: r.heat!, ms: r.ms, engine: r.engine };
 }

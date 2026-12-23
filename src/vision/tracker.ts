@@ -1,43 +1,34 @@
-import { type Dart, type Radii, dartAt, wireDistance } from '../board';
+import { type Dart, type Radii, dartAt, label, wireDistance } from '../board';
+import type { P } from './geometry';
 
-/** Pointe proposée par le modèle, en mm. `changed` : l'image a changé à cet endroit depuis l'analyse précédente. */
-export interface Tip { x: number; y: number; score: number; changed: boolean }
-export interface Detection { x: number; y: number; dart: Dart; sure: boolean; confidence: number; reason: string }
+/** Case de la carte de probabilité « la pointe de la nouvelle fléchette est ici » (coordonnées 0..1). */
+export interface Cell { x: number; y: number; p: number }
+/** Sortie du modèle avant/après. `none` : probabilité qu'il n'y ait pas de nouvelle fléchette. */
+export interface Heat { cells: Cell[]; none: number }
+export interface Detection {
+  x: number; y: number; dart: Dart; sure: boolean;
+  /** Même position, à l'image (0..1). */ at: P;
+  /** Probabilité du score retenu. */ confidence: number;
+  /** Autres scores possibles, du plus au moins probable. */ others: Dart[];
+}
 
-// Seuils réglés sur 223 volées du jeu de données dartscribe : voir docs/mesures.md.
 export const LIMITS = {
   // Mesuré avec la cible qui tremble : immobile ≤ 0,0002 ; une fléchette ≥ 0,0003, 0,004 en général.
   motion: 0.0008, // au-dessus : quelque chose bouge
   settleTicks: 3, // nombre d'images calmes avant d'analyser
   restlessTicks: 14, // l'image ne se calme jamais tout à fait : on analyse quand même
   newDart: 0.00028, // plus petite surface changée par une fléchette
-  missed: 0.0008, // en dessous, un changement sans pointe est ignoré (reflet, bruit)
   tooMuch: 0.12, // main, joueur ou lumière : ce n'est pas une fléchette
-  tip: 0.05, // pointe crédible
-  faint: 0.015, // pointe très peu visible : seulement s'il n'y a pas mieux
-  tipSure: 0.3, wireSure: 1, rival: 0.6,
-  same: 3, // deux pointes à moins de 3 mm : la même
+  sure: 0.6, // au-dessous, le score est compté mais signalé « pas sûr »
 } as const;
 
-export type Action = 'wait' | 'analyse' | 'blocked';
-
-/** Décide quand analyser, puis ce que l'analyse signifie. Ne connaît ni la caméra ni le jeu. */
-export class Tracker {
-  /** Fléchettes physiquement dans la cible. */
-  known: { x: number; y: number }[] = [];
-  /** Fléchettes plantées pendant le tour en cours. */
-  inTurn = 0;
-  /** Vieux trous pris pour des pointes sur la cible vide. */
-  holes: Tip[] = [];
+/** Décide quand l'image mérite une analyse. */
+export class Stillness {
   private calm = 0;
   private waited = 0;
-  private stillWithDarts = 0;
-  private unseen = false; // quelque chose est planté sans que sa pointe ait été vue
-
-  constructor(private radii: Radii) {}
 
   /** motion : changement depuis l'image précédente ; change : depuis la dernière image analysée. */
-  tick(motion: number, change: number): Action {
+  tick(motion: number, change: number): 'wait' | 'analyse' | 'blocked' {
     this.calm = motion > LIMITS.motion ? 0 : this.calm + 1;
     if (change < LIMITS.newDart) { this.waited = 0; return 'wait'; }
     this.waited++;
@@ -45,80 +36,43 @@ export class Tracker {
     this.waited = 0;
     return change > LIMITS.tooMuch ? 'blocked' : 'analyse';
   }
-
-  /** Meilleure nouvelle pointe et raison d'en douter ('' si elle est sûre). Ne modifie rien. */
-  choose(tips: Tip[]): { best: Tip; reason: string } | null {
-    const fresh = tips
-      .filter((t) => t.changed && !this.known.some((k) => Math.hypot(k.x - t.x, k.y - t.y) < LIMITS.same))
-      .map((t) => {
-        const hole = Math.max(0, ...this.holes.filter((h) => Math.hypot(h.x - t.x, h.y - t.y) < LIMITS.same).map((h) => h.score));
-        return { ...t, score: t.score - hole * 0.8 };
-      })
-      .filter((t) => t.score >= LIMITS.faint)
-      .sort((x, y) => y.score - x.score);
-    const best = fresh[0];
-    if (!best) return null;
-    const rival = fresh[1] && fresh[1].score > best.score * LIMITS.rival;
-    const reason = best.score < LIMITS.tipSure ? 'pointe peu visible' : rival ? 'deux pointes possibles'
-      : wireDistance(best.x, best.y, this.radii) < LIMITS.wireSure ? 'tout près d’un fil' : '';
-    return { best, reason };
-  }
-
-  newTurn() { this.inTurn = 0; }
-
-  /**
-   * fromEmpty : différence avec la cible vide. Renvoie les nouvelles fléchettes, ou `takeout`
-   * quand elles ont toutes été retirées. `missed` : quelque chose a changé mais aucune pointe n'est visible.
-   */
-  analyse(tips: Tip[], fromEmpty: number, change: number): { added: Detection[]; takeout: boolean; missed: boolean; fallen: boolean } {
-    const near = (a: { x: number; y: number }, d: number) => (b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y) < d;
-    const none = { added: [], takeout: false, missed: false, fallen: false };
-    if (this.known.length || this.unseen) {
-      const seen = this.known.filter((k) => tips.some((t) => t.score >= LIMITS.tip && near(k, 8)(t))).length;
-      const cleared = fromEmpty < Math.max(LIMITS.newDart * 2, this.stillWithDarts * 0.3)
-        || (this.known.length > 0 && !seen && fromEmpty < this.stillWithDarts * 0.6);
-      if (cleared && (seen < this.known.length || !this.known.length)) {
-        this.known = [];
-        this.unseen = false;
-        this.stillWithDarts = 0;
-        return { ...none, takeout: true };
-      }
-    }
-    const choice = this.choose(tips);
-    const less = this.known.length > 0 && fromEmpty < this.stillWithDarts * 0.85;
-    if (!choice || (less && choice.best.score < LIMITS.tipSure)) {
-      // Moins de matière qu'avant, sans nouvelle pointe : une fléchette est tombée ou est en train d'être retirée.
-      if (less) return { ...none, fallen: true };
-      if (change < LIMITS.missed) return none;
-      this.unseen = true;
-      this.stillWithDarts = fromEmpty;
-      return { ...none, missed: true };
-    }
-    const { best, reason } = choice;
-    this.stillWithDarts = fromEmpty;
-    this.known.push({ x: best.x, y: best.y });
-    this.inTurn++;
-    return {
-      ...none,
-      added: [{ x: best.x, y: best.y, dart: dartAt(best.x, best.y, this.radii), sure: !reason, confidence: best.score, reason }],
-    };
-  }
 }
 
-/** Réunit plusieurs analyses de la même scène : position moyenne, confiance moyenne (0 quand la pointe n'est pas vue). */
-export function fuse(looks: Tip[][]): Tip[] {
-  const groups: Tip[][] = [];
-  for (const look of looks) {
-    for (const t of look) {
-      const g = groups.find((o) => Math.hypot(o[0]!.x - t.x, o[0]!.y - t.y) < 4 && !look.some((u) => u !== t && o.includes(u)));
-      if (g) g.push(t); else groups.push([t]);
+/** Moyenne de plusieurs analyses de la même scène. */
+export function average(looks: Heat[]): Heat {
+  const all = new Map<string, Cell>();
+  for (const { cells } of looks) {
+    for (const c of cells) {
+      const key = `${c.x},${c.y}`;
+      const old = all.get(key);
+      all.set(key, { ...c, p: (old?.p ?? 0) + c.p / looks.length });
     }
   }
-  return groups.map((g) => {
-    const w = g.reduce((s, t) => s + t.score, 0);
-    return {
-      x: g.reduce((s, t) => s + t.x * t.score, 0) / w, y: g.reduce((s, t) => s + t.y * t.score, 0) / w,
-      score: w / looks.length, changed: g.some((t) => t.changed),
-    };
-  });
+  return { cells: [...all.values()], none: looks.reduce((s, l) => s + l.none, 0) / looks.length };
+}
+
+/** Carte de probabilité → position de la pointe et score le plus probable. */
+export function locate({ cells }: Heat, toBoard: (p: P) => P, radii: Radii, spread = 4 / 256): Detection | null {
+  let mass = 0;
+  let near: Cell[] = [];
+  for (const c of cells) {
+    const group = cells.filter((d) => Math.abs(d.x - c.x) <= spread && Math.abs(d.y - c.y) <= spread);
+    const m = group.reduce((s, d) => s + d.p, 0);
+    if (m > mass) { mass = m; near = group; }
+  }
+  if (!mass) return null;
+  const centre: P = [near.reduce((s, c) => s + c.x * c.p, 0) / mass, near.reduce((s, c) => s + c.y * c.p, 0) / mass];
+  const [x, y] = toBoard(centre);
+  const dart = dartAt(x, y, radii);
+  // Le doute vient de deux choses : une autre pointe possible ailleurs, ou un fil tout proche.
+  const chances = new Map<string, { dart: Dart; p: number }>();
+  for (const c of cells) {
+    const d = dartAt(...toBoard([c.x, c.y]), radii);
+    const old = chances.get(label(d));
+    chances.set(label(d), { dart: d, p: (old?.p ?? 0) + c.p });
+  }
+  const others = [...chances.values()].filter((c) => label(c.dart) !== label(dart) && c.p > 0.02).sort((a, b) => b.p - a.p);
+  const wire = wireDistance(x, y, radii);
+  const confidence = mass * Math.min(1, 0.5 + wire / 2);
+  return { x, y, at: centre, dart, sure: confidence >= LIMITS.sure, confidence, others: others.slice(0, 2).map((c) => c.dart) };
 }

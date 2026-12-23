@@ -1,6 +1,6 @@
 import { render } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { type Dart, MISS, dartAt, label, points, spoken } from './board';
+import { type Dart, MISS, label, points, spoken } from './board';
 import { checkout } from './checkout';
 import { Calibrate, CameraView } from './Camera';
 import { Dartboard } from './Dartboard';
@@ -9,7 +9,8 @@ import { type Config, type Game, addDart, correctDart, newGame, nextPlayer, pars
 import { type Calibration, boardSquare } from './vision/calibration';
 import { closeCamera } from './vision/camera';
 import { type Detection } from './vision/tracker';
-import { type WatchEvent, type Watcher, watch } from './vision/watcher';
+import { type WatchEvent, watch } from './vision/watcher';
+import { sendEvidence } from './evidence';
 import './style.css';
 
 const SAVE = 'flechettes.partie';
@@ -103,18 +104,6 @@ function Setup({ initial, auto, setAuto, voice, toggleVoice, onStart }:
   );
 }
 
-/** Autres scores plausibles juste à côté de la pointe, pour corriger en un geste. */
-function neighbours(d: Detection, c: Calibration): Dart[] {
-  const found = new Map<string, Dart>();
-  for (const r of [2, 4, 7]) {
-    for (let a = 0; a < 360; a += 45) {
-      const n = dartAt(d.x + r * Math.cos((a * Math.PI) / 180), d.y + r * Math.sin((a * Math.PI) / 180), c.radii);
-      if (label(n) !== label(d.dart)) found.set(label(n), n);
-    }
-  }
-  return [...found.values()].slice(0, 2);
-}
-
 function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, setAuto, recalibrate }: {
   game: Game; update: (g: Game | null) => void; say: (t: string) => void;
   voice: boolean; toggleVoice: () => void; saveFailed: boolean;
@@ -128,8 +117,7 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
   const [notice, setNotice] = useState('');
   const [status, setStatus] = useState('Préparation… ne lance pas encore');
   const [seen, setSeen] = useState<Detection[]>([]);
-  const [moved, setMoved] = useState(false);
-  const watcher = useRef<Watcher | null>(null);
+  const [grid, setGrid] = useState(calibration); // suit le téléphone s'il bouge
   useEffect(() => keepAwake(setAwake), []);
 
   const { turn, darts } = v;
@@ -161,18 +149,11 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
   const handle = (e: WatchEvent) => {
     if (e.type === 'status') { setStatus(e.text); return; }
     if (e.type === 'error') { setNotice(`Analyse impossible : ${e.text}`); return; }
-    if (e.type === 'moved') { setMoved(true); say('La cible ou le téléphone a bougé'); return; }
-    if (e.type === 'missed') {
-      if (over) return;
-      setNotice('Quelque chose a changé, mais je ne vois pas de pointe. Si c’est une fléchette, touche Ajouter.');
-      say('Fléchette non reconnue');
-      return;
-    }
-    if (e.type === 'fallen') { setNotice('Une fléchette semble tombée ou retirée. Si elle est tombée, corrige-la en « Manqué ».'); return; }
+    if (e.type === 'calibration') { setGrid(e.calibration); return; }
     if (e.type === 'takeout') {
       const n = darts.length;
       const guessed = Object.values(doubts).map((d) => label(d.dart)).join(', ');
-      if (n || e.seen) {
+      if (n) {
         advance(game, over && !guessed ? '' : `Tour précédent : ${n} fléchette${n > 1 ? 's' : ''} comptée${n > 1 ? 's' : ''}${guessed ? ` (pas sûr : ${guessed})` : ''}. Une erreur ? Touche Annuler.`);
       }
       return;
@@ -191,9 +172,9 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
   const won = v.winner !== null;
   useEffect(() => {
     if (!calibration || won) return;
+    setGrid(calibration);
     const w = watch(calibration, (e) => handler.current(e));
-    watcher.current = w;
-    return () => { w.stop(); watcher.current = null; };
+    return () => w.stop();
   }, [calibration, won]);
 
   const pick = (d: Dart) => {
@@ -215,7 +196,7 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
     announce(g, spoken(d));
   };
   const doubt = Object.keys(doubts).map(Number).filter((i) => i < darts.length).pop();
-  const next = () => { watcher.current?.newTurn(); advance(game); };
+  const next = () => advance(game);
   const back = () => { setEditing(null); setDoubts({}); setNotice(''); update(undo(game)); };
   const quit = () => { if (confirm('Abandonner cette partie ? Elle sera effacée.')) update(null); };
   const manual = !calibration || editing !== null || adding;
@@ -275,34 +256,33 @@ function Play({ game, update, say, voice, toggleVoice, saveFailed, calibration, 
         {saveFailed && <p class="warn">Sauvegarde impossible : ne ferme pas l’app pendant la partie.</p>}
       </section>
       <section class="entry">
-        {moved && calibration ? (
-          <div class="ask">
-            <strong>La cible ou le téléphone a bougé</strong>
-            <p>Le comptage est en pause pour ne pas donner de faux scores.</p>
-            <button class="primary big" onClick={() => { setMoved(false); recalibrate(); }}>Recalibrer</button>
-          </div>
-        ) : manual ? <Dartboard onPick={pick} /> : (
+        {manual ? <Dartboard onPick={pick} /> : (
           <>
-            <CameraView calibration={calibration} zone={boardSquare(calibration)} tips={seen} />
+            <CameraView calibration={grid} zone={boardSquare(grid ?? calibration)} tips={seen} />
             {doubt !== undefined && calibration ? (
               <div class="doubt">
                 <span>{label(doubts[doubt]!.dart)}, pas sûr :</span>
                 <button onClick={() => fix(doubt, null)}>✓ {label(doubts[doubt]!.dart)}</button>
-                {neighbours(doubts[doubt]!, calibration).map((d) => <button key={label(d)} onClick={() => fix(doubt, d)}>{label(d)}</button>)}
+                {doubts[doubt]!.others.map((d) => <button key={label(d)} onClick={() => fix(doubt, d)}>{label(d)}</button>)}
                 <button onClick={() => setEditing(doubt)}>Autre</button>
               </div>
             ) : <p class="live">{notice || status}</p>}
           </>
         )}
-        {!(calibration && moved) && <div class={`actions ${calibration ? 'four' : ''}`}>
+        <div class={`actions ${calibration ? 'four' : ''}`}>
           <button onClick={back} disabled={game.turns.length === 1 && !darts.length}>Annuler</button>
           {calibration && (manual
             ? <button onClick={() => { setAdding(false); setEditing(null); }}>📷 Retour</button>
             : <button onClick={() => setAdding(true)} disabled={over}>Ajouter</button>)}
           <button onClick={() => pick(MISS)} disabled={over && editing === null}>Manqué</button>
           <button class="primary" onClick={next}>{v.players.length > 1 ? 'Joueur suivant' : 'Tour suivant'}</button>
-        </div>}
-        {calibration && moved ? null : !manual ? <button class="link" onClick={recalibrate}>Recalibrer la caméra</button>
+        </div>
+        {!manual ? (
+          <div class="links">
+            <button class="link" onClick={recalibrate}>Recalibrer</button>
+            <button class="link" onClick={() => void sendEvidence().then(setNotice)}>Envoyer un exemple d’erreur</button>
+          </div>
+        )
           : !calibration && <button class="link" onClick={() => setAuto(true)}>📷 Compter avec la caméra</button>}
       </section>
     </main>
